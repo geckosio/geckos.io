@@ -26,6 +26,8 @@ export interface ServerOptions {
   ) => Promise<boolean | any>
   /** By default, geckos.io manages RTCDataChannel buffering for you. Default 'true' */
   autoManageBuffering?: boolean
+  /** Drop unreliable sends when buffered bytes exceed this value. Only used with autoManageBuffering. Default 0. */
+  bufferedAmountThreshold?: number
   /** Set the CORS options. */
   cors?: CorsOptions
   /** An array of RTCIceServers. See https://developer.mozilla.org/en-US/docs/Web/API/RTCIceServer. */

@@ -12,6 +12,7 @@ export default class ServerChannel {
   public autoManageBuffering: boolean
   public maxMessageSize: number | undefined
 
+  private readonly bufferedAmountThreshold: number
   private _roomId: Types.RoomId
   private _id: Types.ChannelId
   // private dataChannel: RTCDataChannel
@@ -36,6 +37,8 @@ export default class ServerChannel {
     } = dataChannelOptions
 
     this.autoManageBuffering = autoManageBuffering
+    const threshold = dataChannelOptions.bufferedAmountThreshold ?? 0
+    this.bufferedAmountThreshold = Number.isFinite(threshold) && threshold > 0 ? threshold : 0
 
     this.dataChannel.onOpen(() => {
       this.dataChannel.onMessage((msg: any) => {
@@ -205,12 +208,12 @@ export default class ServerChannel {
         if (!this.dataChannel) return
 
         const isReliable = data && typeof data === 'object' && 'RELIABLE' in data
-        const buffering = this.autoManageBuffering && +this.dataChannel.bufferedAmount() > 0
+        const buffering = this.autoManageBuffering && +this.dataChannel.bufferedAmount() > this.bufferedAmountThreshold
         const drop = (reason: string, event: any, data: any) => {
           this.eventEmitter.emit(EVENTS.DROP, { reason, event, data })
         }
 
-        // server should never buffer, geckos.io wants to send messages as fast as possible
+        // Reliable messages always bypass the buffering check.
         if (isReliable || !buffering) {
           const error = SendMessage(this.dataChannel, this.maxMessageSize, eventName, data)
           if (error) drop(ERRORS.MAX_MESSAGE_SIZE_EXCEEDED, eventName, data)
