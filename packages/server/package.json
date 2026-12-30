@@ -36,7 +36,7 @@
     "lib": "lib"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "scripts": {
     "build": "tsc --build tsconfig.json",
@@ -45,7 +45,7 @@
   "dependencies": {
     "@geckos.io/common": "^3.1.0",
     "@yandeu/events": "0.0.7",
-    "node-datachannel": "0.32.1"
+    "@webrtc-node/webrtc": "1.1.0"
   },
   "funding": {
     "url": "https://github.com/sponsors/yandeu"

@@ -5,9 +5,7 @@ import HttpServer from '../httpServer/httpServer.js'
 import ServerChannel from './channel.js'
 import WebRTCConnection from '../wrtc/webrtcConnection.js'
 import { bridge } from '../deps.js'
-import { cleanup } from '../wrtc/nodeDataChannel.js'
 import http from 'http'
-import { promiseWithTimeout } from '../deps.js'
 
 export class GeckosServer {
   public connectionsManager: ConnectionsManagerServer
@@ -44,7 +42,7 @@ export class GeckosServer {
         promises.push(connection.close())
       }
       await Promise.all(promises)
-      await promiseWithTimeout(cleanup(), 2000)
+      this.connectionsManager.closeListener()
       bridge.removeAllListeners()
     })
   }

@@ -26,7 +26,7 @@ export interface ServerOptions {
   ) => Promise<boolean | any>
   /** By default, geckos.io manages RTCDataChannel buffering for you. Default 'true' */
   autoManageBuffering?: boolean
-  /** Drop unreliable sends when buffered bytes exceed this value. Only used with autoManageBuffering. Default 0. */
+  /** Drop unreliable sends when buffered bytes exceed this value. Only used with autoManageBuffering. Default 16384. */
   bufferedAmountThreshold?: number
   /** Set the CORS options. */
   cors?: CorsOptions
@@ -48,7 +48,7 @@ export interface ServerOptions {
   portRange?: {
     /** Minimum port range (defaults to 1025) */
     min: number
-    /** Minimum port range (defaults to 65535) */
+    /** Maximum port range (defaults to 65535) */
     max: number
   }
   /** When true (default), the first available port in the port range will be used for all connections, instead of assigning a new port for each connection. */

@@ -1,59 +1,30 @@
-import { PeerConnection, RtcConfig, cleanup } from './nodeDataChannel.js'
-import { closeDataChannel, closePeerConnection, createPeerConnection } from './nodeDataChannel.js'
-import Channel from '../geckos/channel.js'
+import type { RTCIceCandidateInit, RTCPeerConnection } from '@webrtc-node/webrtc'
+import type Channel from '../geckos/channel.js'
 import { ChannelId } from '../deps.js'
 import { EVENTS } from '../deps.js'
 import EventEmitter from 'events'
-import { promiseWithTimeout } from '../deps.js'
-
-// strangely something it takes a long time
-// so I set it to 10 seconds
-const TIME_TO_HOST_CANDIDATES = 10000
 
 export default class WebRTCConnection extends EventEmitter {
-  state: 'open' | 'closed'
-
-  public peerConnection!: PeerConnection
+  state: 'open' | 'closed' = 'open'
   public channel!: Channel
-  public additionalCandidates: RTCIceCandidate[] = []
-  private options: any
+  public additionalCandidates: RTCIceCandidateInit[] = []
 
   constructor(
     public id: string,
-    public configuration: RtcConfig,
+    public peerConnection: RTCPeerConnection,
     public connections: Map<ChannelId, WebRTCConnection>,
     public userData: any
   ) {
     super()
-
-    this.state = 'open'
-
-    this.options = {
-      timeToHostCandidates: TIME_TO_HOST_CANDIDATES
-    }
-  }
-
-  async init() {
-    this.peerConnection = await promiseWithTimeout(createPeerConnection(this.id, this.configuration), 2000)
-    return this.peerConnection
   }
 
   async close(state = 'closed') {
-    await promiseWithTimeout(closeDataChannel(this.channel.dataChannel), 2000)
-    await promiseWithTimeout(closePeerConnection(this.peerConnection), 2000)
-
-    // @ts-ignore
-    this.channel.dataChannel = null
-    // @ts-ignore
-    this.peerConnection = null
-
-    this.channel.eventEmitter.on(EVENTS.DISCONNECT, () => {
-      this.removeAllListeners()
-      this.channel.eventEmitter.removeAllListeners()
-    })
-
+    if (this.state === 'closed') return
+    this.state = 'closed'
+    this.connections.delete(this.id)
+    this.peerConnection.close()
     this.channel.eventEmitter.emit(EVENTS.DISCONNECT, state)
-
-    if (this.connections.has(this.id)) this.connections.delete(this.id)
+    this.removeAllListeners()
+    this.channel.eventEmitter.removeAllListeners()
   }
 }

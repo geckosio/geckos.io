@@ -8,7 +8,8 @@ export const sendStatus = (res: ServerResponse, status: number) => {
     402: 'Payment Required',
     403: 'Forbidden',
     404: 'Not Found',
-    500: 'Internal Server Error'
+    500: 'Internal Server Error',
+    503: 'Service Unavailable'
   }
 
   res.statusCode = status
