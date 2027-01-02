@@ -1,6 +1,6 @@
 import { Types } from '../deps.js'
 import { ERRORS, EVENTS } from '../deps.js'
-import type { DataChannel } from '../wrtc/nodeDataChannel.js'
+import type { RTCDataChannel } from '@webrtc-node/webrtc'
 import { Events } from '@yandeu/events'
 import { ParseMessage } from '../deps.js'
 import { SendMessage } from '../deps.js'
@@ -12,9 +12,9 @@ export default class ServerChannel {
   public autoManageBuffering: boolean
   public maxMessageSize: number | undefined
 
+  private readonly bufferedAmountThreshold: number
   private _roomId: Types.RoomId
   private _id: Types.ChannelId
-  // private dataChannel: RTCDataChannel
 
   eventEmitter = new Events()
   // stores all reliable messages for about 15 seconds
@@ -22,32 +22,29 @@ export default class ServerChannel {
 
   constructor(
     public webrtcConnection: WebRTCConnection,
-    public dataChannel: DataChannel,
+    public dataChannel: RTCDataChannel,
     public dataChannelOptions: Types.ServerOptions,
     public userData: any
   ) {
     this._id = webrtcConnection.id
     this._roomId = undefined
 
-    const {
-      autoManageBuffering = true
-      // maxPacketLifeTime = undefined,
-      // maxRetransmits = 0,
-    } = dataChannelOptions
+    this.autoManageBuffering = dataChannelOptions.autoManageBuffering ?? true
+    // A channel can still report bytes from earlier sends in the same game tick.
+    const threshold = dataChannelOptions.bufferedAmountThreshold ?? 16 * 1024
+    this.bufferedAmountThreshold = Number.isFinite(threshold) && threshold > 0 ? threshold : 0
 
-    this.autoManageBuffering = autoManageBuffering
-
-    this.dataChannel.onOpen(() => {
-      this.dataChannel.onMessage((msg: any) => {
-        const { key, data } = ParseMessage(msg as any)
-        this.eventEmitter.emit(key, data)
-      })
+    this.dataChannel.binaryType = 'arraybuffer'
+    this.dataChannel.onmessage = ({ data }) => {
+      const msg = typeof data === 'string' ? data : Buffer.from(data as ArrayBuffer)
+      const parsed = ParseMessage({ data: msg } as MessageEvent)
+      this.eventEmitter.emit(parsed.key, parsed.data)
+    }
+    this.dataChannel.onopen = () => {
+      this.maxMessageSize = this.webrtcConnection.peerConnection.sctp?.maxMessageSize
       bridge.emit(EVENTS.CONNECTION, this)
-    })
-
-    this.dataChannel.onClosed(() => {
-      // this.eventEmitter.removeAllListeners()
-    })
+    }
+    this.dataChannel.onclose = () => void this.webrtcConnection.close()
   }
 
   /** Get the channel's id. */
@@ -205,13 +202,14 @@ export default class ServerChannel {
         if (!this.dataChannel) return
 
         const isReliable = data && typeof data === 'object' && 'RELIABLE' in data
-        const buffering = this.autoManageBuffering && +this.dataChannel.bufferedAmount() > 0
+        const buffering =
+          !isReliable && this.autoManageBuffering && this.dataChannel.bufferedAmount > this.bufferedAmountThreshold
         const drop = (reason: string, event: any, data: any) => {
           this.eventEmitter.emit(EVENTS.DROP, { reason, event, data })
         }
 
-        // server should never buffer, geckos.io wants to send messages as fast as possible
-        if (isReliable || !buffering) {
+        // Reliable messages always bypass the buffering check.
+        if (!buffering) {
           const error = SendMessage(this.dataChannel, this.maxMessageSize, eventName, data)
           if (error) drop(ERRORS.MAX_MESSAGE_SIZE_EXCEEDED, eventName, data)
         } else {

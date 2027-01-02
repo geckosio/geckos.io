@@ -1,15 +1,50 @@
 import { ChannelId, ServerOptions } from '../deps.js'
-import { DataChannelInitConfig, RtcConfig, createDataChannel } from './nodeDataChannel.js'
+import { RTCPeerConnection, nonstandard } from '@webrtc-node/webrtc'
 import type { IncomingMessage, OutgoingMessage } from 'http'
-import { pause, promiseWithTimeout } from '../deps.js'
 import CreateDataChannel from '../geckos/channel.js'
 import WebRTCConnection from './webrtcConnection.js'
+import { isIP } from 'node:net'
 import { makeRandomId } from '../deps.js'
 
 export default class ConnectionsManagerServer {
   connections: Map<ChannelId, WebRTCConnection> = new Map()
 
+  private listener?: nonstandard.IceUdpMuxListener
+
   constructor(public options: ServerOptions) {}
+
+  closeListener() {
+    this.listener?.close()
+    this.listener = undefined
+  }
+
+  private configureSocket(pc: RTCPeerConnection, portRange: ServerOptions['portRange']) {
+    const { multiplex = true, bindAddress } = this.options
+    if (!multiplex || bindAddress === undefined) {
+      nonstandard.configurePeerConnection(pc, { enableIceUdpMux: multiplex, portRange, bindAddress })
+      return true
+    }
+
+    if (!isIP(bindAddress)) throw new TypeError('Invalid bindAddress')
+    if (!this.listener) {
+      const min = portRange?.min ?? 0
+      const max = portRange?.max ?? 0
+      if (portRange && (!Number.isInteger(min) || !Number.isInteger(max) || min < 1 || max > 65535 || min > max)) {
+        throw new RangeError('Invalid UDP port range')
+      }
+      for (let port = min; port <= max; port++) {
+        try {
+          this.listener = new nonstandard.IceUdpMuxListener(port, bindAddress)
+          break
+        } catch {
+          if (port === max) return false
+        }
+      }
+    }
+    if (!this.listener) return false
+    nonstandard.configurePeerConnection(pc, { enableIceUdpMux: true, iceUdpMuxPort: this.listener.port() })
+    return true
+  }
 
   private createId(): string {
     let id = makeRandomId(24)
@@ -51,103 +86,62 @@ export default class ConnectionsManagerServer {
     const userData: any = await this.getUserData(authorization, request, response)
     if (userData._statusCode) return { userData, status: userData._statusCode }
 
+    // Reserve capacity before yielding to the offer. Some systems can bind the
+    // same port twice on different address families, leaving an unreachable peer.
+    const { portRange: range, multiplex = true } = this.options
+    const portRange = range && { min: Math.max(1025, range.min), max: Math.min(65535, range.max) }
+    if (!multiplex && portRange && this.connections.size >= portRange.max - portRange.min + 1) {
+      return { userData, status: 503 }
+    }
     const newId = this.createId()
 
     const {
       ordered = false,
       label = 'geckos.io',
       iceServers = [],
-      portRange,
       iceTransportPolicy = 'all',
-      bindAddress = undefined,
-      maxPacketLifeTime = undefined,
-      maxRetransmits = 0,
-      multiplex = true
-    } = this.options
-
-    // DataChannel configuration
-    const dc_config: DataChannelInitConfig = {
       maxPacketLifeTime,
-      maxRetransmits,
-      unordered: !ordered
-    }
-
-    // WebRTCConnection configuration
-    let rtc_config: RtcConfig = {
-      // sdpSemantics: 'unified-plan',
-      iceTransportPolicy: iceTransportPolicy,
-      iceServers: iceServers.map((ice: any) => ice.urls as string),
-      bindAddress: bindAddress,
-      enableIceUdpMux: multiplex
-    }
-
-    // portRange is a nonstandard API
-    if (portRange?.min && portRange?.max) {
-      portRange.min = Math.max(portRange.min, 1025)
-      portRange.max = Math.min(portRange.max, 65535)
-      rtc_config = { ...rtc_config, portRangeBegin: portRange.min, portRangeEnd: portRange.max }
-    }
-
-    // create the webrtc connection
-    const connection = new WebRTCConnection(newId, rtc_config, this.connections, userData)
-    const pc = await connection.init()
-
-    if (!pc) return { status: 500 }
-
-    pc.onStateChange(async (state: string) => {
-      // keep track of the maxMessageSize
-      if (state === 'connected') connection.channel.maxMessageSize = +connection.channel.dataChannel.maxMessageSize()
-
-      if (state === 'disconnected' || state === 'failed' || state === 'closed') {
-        await this.deleteConnection(connection, state)
+      maxRetransmits = maxPacketLifeTime == null ? 0 : undefined
+    } = this.options
+    const pc = new RTCPeerConnection({ iceServers, iceTransportPolicy })
+    try {
+      if (!this.configureSocket(pc, portRange)) {
+        pc.close()
+        return { userData, status: 503 }
       }
-    })
-
-    let gatheringState
-    let localDescription
-    const candidates = []
-
-    pc.onDataChannel((dc: any) => {
-      // TODO(yandeu) This does not work :/
-      console.log('Peer1 Got DataChannel: ', dc.getLabel())
-    })
-
-    pc.onGatheringStateChange((state: string) => {
-      gatheringState = state
-    })
-
-    pc.onLocalDescription((sdp: any, type: any) => {
-      localDescription = { sdp, type }
-    })
-
-    pc.onLocalCandidate((candidate: any, mid: any) => {
-      // @ts-ignore
-      connection.additionalCandidates.push({ candidate, sdpMid: mid })
-      candidates.push({ candidate, mid })
-    })
-
-    const dc = await promiseWithTimeout(createDataChannel(pc, label, dc_config), 2000) // pc.createDataChannel(label, dc_config)
-
-    connection.channel = new CreateDataChannel(connection, dc, this.options, userData)
-
-    let waitForLocalDescription = 0
-    while (typeof localDescription === 'undefined' && waitForLocalDescription < 20) {
-      waitForLocalDescription++
-      await pause(50)
-    }
-
-    const { id } = connection
-    if (!id) return { status: 500 }
-
-    this.connections.set(id, connection)
-
-    return {
-      connection: {
-        id,
-        localDescription
-      },
-      userData,
-      status: 200
+      const connection = new WebRTCConnection(newId, pc, this.connections, userData)
+      const dc = pc.createDataChannel(label, { ordered, maxPacketLifeTime, maxRetransmits })
+      connection.channel = new CreateDataChannel(connection, dc, this.options, userData)
+      pc.onconnectionstatechange = () => {
+        const state = pc.connectionState
+        if (state === 'disconnected' || state === 'failed' || state === 'closed') {
+          void this.deleteConnection(connection, state)
+        }
+      }
+      // A local offer can resolve before ICE binds its socket. Keep trickling
+      // candidates but don't hand out an unreachable connection on bind failure.
+      const bound = new Promise<boolean>(resolve => {
+        pc.onicecandidate = ({ candidate }) => {
+          if (candidate?.candidate) connection.additionalCandidates.push(candidate.toJSON())
+          resolve(true)
+        }
+        pc.onicecandidateerror = event => {
+          if (event.errorCode === 701 && !event.url) resolve(false)
+        }
+      })
+      this.connections.set(newId, connection)
+      await pc.setLocalDescription()
+      const localDescription = pc.localDescription
+      if (!localDescription) throw new Error('Missing local offer')
+      if (!(await bound)) {
+        await connection.close('failed')
+        return { userData, status: 503 }
+      }
+      return { connection: { id: newId, localDescription }, userData, status: 200 }
+    } catch (error) {
+      this.connections.delete(newId)
+      pc.close()
+      throw error
     }
   }
 

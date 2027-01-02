@@ -52,9 +52,9 @@ export const remoteDescription = async (
       if (!connection) return sendStatus(res, 404)
 
       const { sdp, type } = body
-      if (!sdp || !type) sendStatus(res, 400)
+      if (!sdp || type !== 'answer') return sendStatus(res, 400)
 
-      connection.peerConnection.setRemoteDescription(sdp, type)
+      await connection.peerConnection.setRemoteDescription({ sdp, type })
 
       return sendStatus(res, 200)
     } else {

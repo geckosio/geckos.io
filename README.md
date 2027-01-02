@@ -22,9 +22,11 @@
 
 ---
 
-## :mega: Version 3 Available!
+## Server requirements
 
-Version 3 of geckos.io is based on [node-datachannel@0.5.x](https://www.npmjs.com/package/node-datachannel) and only supports **ESM** and **Node.js >=16**. There are no other breaking changes.
+The server uses [@webrtc-node/webrtc](https://www.npmjs.com/package/@webrtc-node/webrtc) and requires **Node.js 20 or newer** and **ESM**. Existing browser clients use the same signaling routes and message format.
+
+If you access the underlying WebRTC objects, use `channel.dataChannel.readyState`, `channel.dataChannel.bufferedAmount` and `channel.webrtcConnection.peerConnection.sctp?.maxMessageSize`. These are properties. The server returns HTTP 503 when no UDP port is available for a new connection.
 
 ## Version 2
 
@@ -276,12 +278,11 @@ io.onConnection((channel: ServerChannel) => {
 
 #### New autoManageBuffering option
 
-By default the RTCDataChannel queues data if it can't be send directly. This is very bad for multiplayer games, since we do not want to render old state. In version 1.5.0, the option **autoManageBuffering** was added. It is set to true by default. If **autoManageBuffering** is on, Geckos.io will prefer to drop messages instead of adding them to the send queue. (Messages with the option [{ reliable: true }](#reliable-messages), will still be added to the queue)
+The server checks `RTCDataChannel.bufferedAmount` before each unreliable send. When the channel reports more than 16 KiB queued, the server drops the update and calls `channel.onDrop()` with `DROPPED_FROM_BUFFERING`. This lets a server send a burst of small updates during one game tick. Reliable messages bypass this check.
 
-#### The problem with the queue while gaming?
+Set `bufferedAmountThreshold` in bytes to tune the check. A threshold of `512` allows a send at 512 queued bytes and drops it at 513. Set it to `0` to drop whenever the channel reports any buffered bytes. Set `autoManageBuffering: false` to disable the check.
 
-If you send 30Kbytes @60fps and the client only has a 10Mbit connection, he can never receive all messages. So it is necessary to drop some of them, which will be done automatically with **autoManageBuffering**.  
-Another good solution to this problem would be to decrease the send rate for that specific client. Use the new `channel.onDrop(drop => {})` method to track dropped messages. If, for example, you notice that 20% of the messages for a specific client are dropped, decrease the send rate.
+The threshold does not cap the queue size or measure network latency. Messages sent together can cross it, and packets already in transit do not count towards it. If a client falls behind, reduce its update rate or payload size.
 
 ---
 
@@ -419,6 +420,7 @@ import geckos from '@geckos.io/server'
 /**
  * start geckos server with these options
  * @param options.authorization The async authorization callback
+ * @param options.bufferedAmountThreshold Buffered bytes allowed before dropping unreliable sends. Default 16384.
  * @param options.autoManageBuffering By default, geckos.io manages RTCDataChannel buffering for you. Default 'true'
  * @param options.cors Set the CORS options.
  * @param options.cors.allowAuthorization Required if the client and server are on separate domains. Default: false
